@@ -19,6 +19,48 @@ from ntupelizer.tools.tau_decaymode import (
 )
 
 
+# LUHEPC/PYHEPC maps KS 1-10 to 1, 11-20 to 2, 21-30 to 3, and others to 0.
+# Only the supported JETSET 7.4 codes are accepted (hep-ph/9508391, hep-ph/0603175).
+_HEPMC_STATUS_BY_KS = {
+    1: 1,  # Undecayed particle or unfragmented single/last parton.
+    2: 1,  # Unfragmented parton followed by more in the same colour singlet.
+    3: 1,  # Unfragmented parton with special colour-flow information.
+    4: 1,  # Particle that did not decay within the allowed volume.
+    5: 1,  # Particle marked by the user for forced decay.
+    11: 2,  # Decayed particle or fragmented single/last parton.
+    12: 2,  # Fragmented parton followed by more in the singlet, or mixed B decay.
+    13: 2,  # Parton removed during a special colour-flow rearrangement.
+    14: 2,  # Parton that branched, with special colour-flow information.
+    15: 2,  # Particle forced to decay by user intervention.
+    21: 3,  # Event documentation line.
+}
+
+
+def _decode_aleph_statuses(history_codes, event_numbers=None):
+    counts = ak.to_numpy(ak.num(history_codes, axis=1))
+    codes = ak.to_numpy(ak.flatten(history_codes, axis=1), allow_missing=False)
+    if codes.size and not np.issubdtype(codes.dtype, np.integer):
+        raise ValueError("ALEPH FKIN history codes must be integers")
+
+    ks = codes // 10000
+    statuses = np.full(codes.shape, -1, dtype=np.int32)
+    statuses[codes == 0] = 0  # No generator history (e.g. GALEPH-created particles).
+    for source, target in _HEPMC_STATUS_BY_KS.items():
+        statuses[ks == source] = target
+
+    if np.any(statuses < 0):
+        index = np.argmin(statuses)
+        offsets = np.concatenate(([0], np.cumsum(counts)))
+        event_index = np.searchsorted(offsets, index, side="right") - 1
+        event_id = event_numbers[event_index] if event_numbers is not None else None
+        event_label = f"event {event_id}" if event_id is not None else f"entry {event_index}"
+        raise ValueError(
+            f"Unsupported FKIN history code {codes[index]} (KS {ks[index]}), "
+            f"{event_label}, FKIN row {index - offsets[event_index] + 1}"
+        )
+    return ak.unflatten(statuses, counts)
+
+
 class EDM4HEPNtupelizer:
     def __init__(self, cfg: DictConfig, debug=False):
         print(OmegaConf.to_yaml(cfg, resolve=True))
@@ -326,12 +368,17 @@ class PodioROOTNtuplelizer(EDM4HEPNtupelizer):
             tree = in_file[tree_path]
             print(f"{path} file has {tree.num_entries} entries")
             arrays = tree.arrays(branches)
+            if self.cfg.get("edm_source", "fcc") == "aleph":
+                status_branch = f"{self.mc_particles_collection}.generatorStatus"
+                event_branch = "EventHeader.eventNumber"
+                event_numbers = ak.firsts(arrays[event_branch]) if event_branch in arrays.fields else None
+                arrays[status_branch] = _decode_aleph_statuses(arrays[status_branch], event_numbers)
             # --- Reco ↔ MC truth indices ---
             arrays["idx_reco"] = arrays["_RecoMCTruthLink_from.index"]
             arrays["idx_mc"] = arrays["_RecoMCTruthLink_to.index"]
             arrays["mc_weight"] = arrays["RecoMCTruthLink.weight"]
             # --- Reco ↔ track indices ---
-            arrays["idx_track"] = arrays["_PandoraPFOs_tracks.index"]
+            arrays["idx_track"] = arrays[f"_{self.reco_particles_collection}_tracks.index"]
         return arrays
 
 
