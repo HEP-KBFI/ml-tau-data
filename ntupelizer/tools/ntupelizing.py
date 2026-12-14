@@ -338,6 +338,10 @@ class EDM4HEPNtupelizer:
             "event_reco_cand_pdgs": event_reco_cand_pdgs,
             "event_reco_cand_charges": event_reco_cand_charges,
         }
+        if self.is_aleph:
+            combined_dict["ClassBitset"] = ak.broadcast_arrays(
+                arrays["ClassBitset"][:, None], reco_jets_p4.pt, depth_limit=2
+            )[0]
         if self.keep_event_metadata:
             file_ids_per_jet, event_ids_per_jet, _ = ak.broadcast_arrays(
                 file_ids, event_ids, reco_jets_p4.pt

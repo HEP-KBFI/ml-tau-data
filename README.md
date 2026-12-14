@@ -254,6 +254,8 @@ The merge stage keeps both columns of each pair. FCC input does not write any
 `event_has_vertex` indicates whether a primary vertex was reconstructed. In
 ALEPH Parquet, `event_vertex_*` stores its coordinates (zero when missing),
 and `event_ref_*` stores the separate reference used for the impact parameters.
+`ClassBitset` copies the event's EDM4hep classification words as a list of
+`uint32` values on each jet row. No event selection is applied to these bits.
 ALEPH can compute impact parameters without a reconstructed primary vertex.
 Positions and distances are in mm.
 

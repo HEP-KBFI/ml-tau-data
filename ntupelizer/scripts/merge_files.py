@@ -130,10 +130,12 @@ def _normalize_p4(data):
 
 
 def _discover_columns(files, wanted_columns):
-    """Select the requested columns and preserve paired lifetime variants on ALEPH."""
+    """Select requested columns and preserve ALEPH class words and lifetime variants."""
     first = ak.from_parquet(files[0])
     available = first.fields
     columns = [c for c in wanted_columns if c in available]
+    if "ClassBitset" in available and "ClassBitset" not in columns:
+        columns.append("ClassBitset")
     for alternate in available:
         if alternate.startswith(("reco_cand_", "event_reco_cand_")) and alternate.endswith("_aleph"):
             for column in (alternate.removesuffix("_aleph"), alternate):
