@@ -1281,6 +1281,7 @@ def assign_lifetime_vars_to_jets(
     reco_jets: ak.Array,
     lifetime_vars: list = [],
     signed_lifetime_vars: list = [],
+    sign_impact_parameter=None,
 ) -> dict[str, ak.Array]:
     """
     Assign pre-computed lifetime variables to jet constituents using indices.
@@ -1309,19 +1310,7 @@ def assign_lifetime_vars_to_jets(
     # Build result dictionary with all lifetime variables
     result = {key: _get(key) for key in lifetime_vars}
 
-    # Calculate signed impact parameters
-    for ip_name in signed_lifetime_vars:
-        result[f"signed_{ip_name}"] = calc_all_signed_ip_for_jets(
-            result[ip_name],
-            result["pca_x"],
-            result["pca_y"],
-            result["pca_z"],
-            result["vertex_x"],
-            result["vertex_y"],
-            result["vertex_z"],
-            reco_jets,
-        )
-
+    _add_signed_lifetime(result, reco_jets, signed_lifetime_vars, sign_impact_parameter)
     return result
 
 
@@ -1330,6 +1319,7 @@ def replicate_lifetime_vars_per_jet(
     reco_jets: ak.Array,
     lifetime_vars: list = [],
     signed_lifetime_vars: list = [],
+    sign_impact_parameter=None,
 ) -> dict[str, ak.Array]:
     """
     Replicate pre-computed lifetime variables for all event reco candidates per jet.
@@ -1365,9 +1355,13 @@ def replicate_lifetime_vars_per_jet(
 
     result = {key: _replicate_for_jets(key) for key in lifetime_vars}
 
-    # Calculate signed impact parameters
+    _add_signed_lifetime(result, reco_jets, signed_lifetime_vars, sign_impact_parameter)
+    return result
+
+
+def _add_signed_lifetime(result, reco_jets, signed_lifetime_vars, sign_impact_parameter):
     for ip_name in signed_lifetime_vars:
-        result[f"signed_{ip_name}"] = calc_all_signed_ip_for_event_reco_cands(
+        arguments = (
             result[ip_name],
             result["pca_x"],
             result["pca_y"],
@@ -1377,8 +1371,11 @@ def replicate_lifetime_vars_per_jet(
             result["vertex_z"],
             reco_jets,
         )
-
-    return result
+        result[f"signed_{ip_name}"] = (
+            calc_all_signed_ip_for_jets(*arguments)
+            if sign_impact_parameter is None
+            else sign_impact_parameter(ip_name, *arguments)
+        )
 
 
 def get_event_reco_cand_lifetime_vars(

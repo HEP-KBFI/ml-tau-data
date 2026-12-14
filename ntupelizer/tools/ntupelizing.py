@@ -7,6 +7,7 @@ import uproot
 from omegaconf import DictConfig, OmegaConf
 from particle import pdgid
 
+from ntupelizer.tools import aleph
 from ntupelizer.tools import clustering as cl
 from ntupelizer.tools import gen_tau_info_matcher as gtim
 from ntupelizer.tools import general as g
@@ -74,6 +75,11 @@ class EDM4HEPNtupelizer:
         self.keep_event_metadata = self.cfg.keep_event_metadata
         self.track_collection = self.cfg.track_collection
         self.vertex_collection = self.cfg.vertex_collection
+        self.is_aleph = self.cfg.get("edm_source") == "aleph"
+        if self.is_aleph:
+            self.reco_particles_collection = "RecoParticles"
+            self.track_collection = "Tracks"
+            self.vertex_collection = "Vertices"
         self.lifetime_vars = self.cfg.lifetime_vars
         self.signed_lifetime_vars = self.cfg.signed_lifetime_vars
         self.debug = debug
@@ -105,7 +111,7 @@ class EDM4HEPNtupelizer:
             "gen_jet_tau_decaymode": ak.values_astype(
                 ak.ones_like(gen_jets.eta) * -1, np.int64
             ),
-            "gen_jet_tau_charge": ak.ones_like(gen_jets.eta) * -999,
+            "gen_jet_tau_charge": ak.full_like(gen_jets.eta, -999, dtype=np.int64),
             # `filler` is already in the standard schema, so it matches the signal
             # p4s field-for-field.  Re-zipping it under {pt, eta, phi, energy}
             # would rename vector's rho/t coordinates and make the background
@@ -169,7 +175,7 @@ class EDM4HEPNtupelizer:
                 np.full(len(event_ids), self._get_file_id(input_path), dtype=np.int64)
             )
         reco_particles, reco_particles_p4 = pfl.RecoParticleFilter(
-            arrays=arrays, p_type=self.cfg.reco_particles_collection
+            arrays=arrays, p_type=self.reco_particles_collection
         ).results
         mc_particles, mc_particles_p4 = pfl.MCParticleFilter(
             arrays=arrays, p_type=self.cfg.mc_particles_collection
@@ -206,40 +212,52 @@ class EDM4HEPNtupelizer:
         # Calculate lifetime variables ONCE for all filtered particles
         # (find_all_track_pcas internally filters PDG != 0)
         # =====================================================================
-        valid_particle_mask = reco_particles["PDG"] != 0
-        all_particle_lifetime_info = lt.find_all_track_pcas(
-            events=arrays,
-            reco_particle_collection=self.reco_particles_collection,
-            track_collection=self.track_collection,
-            vertex_collection=self.vertex_collection,
-            valid_particle_mask=valid_particle_mask,
-            debug=self.debug,
-        )
+        event_reference = {}
+        aleph_lifetime = None
+        if self.is_aleph:
+            all_particle_lifetime_info, aleph_lifetime, event_reference = aleph.lifetime_columns(
+                arrays, self.reco_particles_collection, self.track_collection
+            )
+        else:
+            all_particle_lifetime_info = lt.find_all_track_pcas(
+                events=arrays,
+                reco_particle_collection=self.reco_particles_collection,
+                track_collection=self.track_collection,
+                vertex_collection=self.vertex_collection,
+                valid_particle_mask=reco_particles["PDG"] != 0,
+                debug=self.debug,
+            )
 
         # =====================================================================
         # Assign lifetime variables to jet constituents using indices
         # =====================================================================
-        lifetime_info = lt.assign_lifetime_vars_to_jets(
-            all_particle_lifetime_info=all_particle_lifetime_info,
-            reco_jet_constituent_indices=reco_jet_constituent_indices,
-            reco_jets=reco_jets,
-            lifetime_vars=self.lifetime_vars,
-            signed_lifetime_vars=self.signed_lifetime_vars,
-        )
+        def jet_lifetime(particle_lifetime, sign_impact_parameter=None):
+            options = dict(
+                all_particle_lifetime_info=particle_lifetime,
+                reco_jets=reco_jets,
+                lifetime_vars=self.lifetime_vars,
+                signed_lifetime_vars=self.signed_lifetime_vars,
+                sign_impact_parameter=sign_impact_parameter,
+            )
+            return (
+                lt.assign_lifetime_vars_to_jets(
+                    reco_jet_constituent_indices=reco_jet_constituent_indices, **options
+                ),
+                lt.replicate_lifetime_vars_per_jet(**options),
+            )
 
-        # =====================================================================
-        # Add event-level reco candidate info for each jet
-        # For each jet, attach ALL reco candidates from that event (not just constituents)
-        # This is useful for e.g. attention-based models that need full event context
-        # =====================================================================
-        event_lifetime_info = lt.replicate_lifetime_vars_per_jet(
-            all_particle_lifetime_info=all_particle_lifetime_info,
-            reco_jets=reco_jets,
-            lifetime_vars=self.lifetime_vars,
-            signed_lifetime_vars=self.signed_lifetime_vars,
-        )
+        lifetime_info, event_lifetime_info = jet_lifetime(all_particle_lifetime_info)
+        if aleph_lifetime is not None:
+            for output, alternate in zip(
+                (lifetime_info, event_lifetime_info),
+                jet_lifetime(aleph_lifetime, aleph.sign_impact_parameter),
+            ):
+                output.update({
+                    f"{name}_aleph": values for name, values in alternate.items()
+                    if name.startswith(("dxy", "dz", "d3", "pca_", "signed_"))
+                })
 
-        # Add event-level reco candidate p4s for each jet
+        # Add event-level reco candidates for each jet, not just its constituents.
         event_reco_cand_p4s = ak.from_iter(
             [
                 [reco_particles_p4[j] for _ in range(len(reco_jets[j]))]
@@ -292,10 +310,15 @@ class EDM4HEPNtupelizer:
         # FastJet returns jets in {energy, x, y, z} Cartesian form.
         reco_jets_p4 = g.reinitialize_p4(reco_jets)
         gen_jets_p4 = g.reinitialize_p4(gen_jets)
-        has_pv = ~ak.is_none(lt.primary_vertex_positions(arrays, self.vertex_collection))
-        has_pv_per_jet, _ = ak.broadcast_arrays(has_pv, reco_jets_p4.pt)
+        vertex = lt.primary_vertex_positions(arrays, self.vertex_collection)
+        event_columns = {"event_has_vertex": ak.values_astype(~ak.is_none(vertex), np.int32)}
+        if self.is_aleph:
+            event_columns.update(event_reference)
+            event_columns.update({
+                f"event_vertex_{axis}": aleph.CM_TO_MM * ak.fill_none(vertex[axis], 0.0) for axis in "xyz"
+            })
         combined_dict = {
-            "hasPV": has_pv_per_jet,
+            **{name: ak.broadcast_arrays(values, reco_jets_p4.pt)[0] for name, values in event_columns.items()},
             # Reco jet p4s
             "reco_jet_p4": reco_jets_p4,
             # Gen jet p4s
@@ -371,11 +394,20 @@ class PodioROOTNtuplelizer(EDM4HEPNtupelizer):
             tree = in_file[tree_path]
             print(f"{path} file has {tree.num_entries} entries")
             arrays = tree.arrays(branches)
-            if self.cfg.get("edm_source", "fcc") == "aleph":
+            if self.is_aleph:
                 status_branch = f"{self.mc_particles_collection}.generatorStatus"
                 event_branch = "EventHeader.eventNumber"
                 event_numbers = ak.firsts(arrays[event_branch]) if event_branch in arrays.fields else None
                 arrays[status_branch] = _decode_aleph_statuses(arrays[status_branch], event_numbers)
+                prefix = self.reco_particles_collection
+                pid_type = arrays["ParticleID.type"]
+                arrays[f"{prefix}.PDG"] = aleph.reco_pdg(pid_type, arrays[f"{prefix}.charge"])
+                arrays[f"{prefix}.mass"] = aleph.reco_mass(pid_type, arrays[f"{prefix}.mass"])
+                for point in ("vertex", "endpoint"):
+                    for axis in "xyz":
+                        branch = f"{self.mc_particles_collection}.{point}.{axis}"
+                        if branch in arrays.fields:
+                            arrays[branch] = aleph.CM_TO_MM * arrays[branch]
             # --- Reco ↔ MC truth indices ---
             arrays["idx_reco"] = arrays["_RecoMCTruthLink_from.index"]
             arrays["idx_mc"] = arrays["_RecoMCTruthLink_to.index"]

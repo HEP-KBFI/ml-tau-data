@@ -130,10 +130,15 @@ def _normalize_p4(data):
 
 
 def _discover_columns(files, wanted_columns):
-    """Return the subset of wanted_columns present in the input files."""
+    """Select the requested columns and preserve paired lifetime variants on ALEPH."""
     first = ak.from_parquet(files[0])
     available = first.fields
     columns = [c for c in wanted_columns if c in available]
+    for alternate in available:
+        if alternate.startswith(("reco_cand_", "event_reco_cand_")) and alternate.endswith("_aleph"):
+            for column in (alternate.removesuffix("_aleph"), alternate):
+                if column in available and column not in columns:
+                    columns.append(column)
     missing = [c for c in wanted_columns if c not in available]
     if missing:
         print(f"Columns not in file (skipping): {missing}")

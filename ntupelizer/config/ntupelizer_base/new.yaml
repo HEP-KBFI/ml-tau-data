@@ -3,7 +3,6 @@ files_per_job: 20
 n_files: -1
 n_files_per_sample: -1  # Limit per sample, -1 for all files
 tree_path: events
-edm_source: fcc
 reco_particles_collection: PandoraPFOs
 mc_particles_collection: MCParticles
 track_collection: SiTracks_Refitted
