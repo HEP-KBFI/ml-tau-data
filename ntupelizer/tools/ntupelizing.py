@@ -292,7 +292,10 @@ class EDM4HEPNtupelizer:
         # FastJet returns jets in {energy, x, y, z} Cartesian form.
         reco_jets_p4 = g.reinitialize_p4(reco_jets)
         gen_jets_p4 = g.reinitialize_p4(gen_jets)
+        has_pv = ~ak.is_none(lt.primary_vertex_positions(arrays, self.vertex_collection))
+        has_pv_per_jet, _ = ak.broadcast_arrays(has_pv, reco_jets_p4.pt)
         combined_dict = {
+            "hasPV": has_pv_per_jet,
             # Reco jet p4s
             "reco_jet_p4": reco_jets_p4,
             # Gen jet p4s
