@@ -351,10 +351,14 @@ snakemake --configfile ntupelizer/config/workflow_test.yaml --profile ntupelizer
 
 ## ALEPH data
 
-ALEPH ntuple production has moved to its own repository,
-[lep-data](https://github.com/HEP-KBFI/lep-data). It shared no code with this
-workflow beyond the helpers in `ntupelizer/tools/features.py`, which were copied
-across.
+This repository can process ALEPH EDM4hep ROOT files into training Parquet
+ntuples using the same pipeline as FCC. In
+[the ALEPH workflow config](ntupelizer/config/workflow-aleph.yaml), set your input
+paths and add `edm_source: aleph` at the top level to select the ALEPH reader.
+Select that config with `--configfile ntupelizer/config/workflow-aleph.yaml`.
+
+For the separate ALEPH ntuple production workflow, see
+[aleph-sim](https://github.com/HEP-KBFI/aleph-sim).
 
 ## Misc
 
