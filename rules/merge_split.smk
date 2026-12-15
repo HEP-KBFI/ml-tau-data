@@ -29,6 +29,7 @@ for _ds, _cfg in DATASETS.items():
             th_edges = f"{WEIGHTS_DIR}/theta_edges.npy",
             script   = "ntupelizer/scripts/merge_files.py",
             lookup   = "ntupelizer/tools/weight_tools.py",
+            columns  = "ntupelizer/tools/slim_columns.py",
         output:
             # One marker per split, plus the first chunk of each, which the
             # validation stage reads directly.
@@ -43,6 +44,7 @@ for _ds, _cfg in DATASETS.items():
             row_group   = ROW_GROUP_SIZE,
             split_seed  = SPLIT_SEED,
             side        = "sig" if _cfg["is_signal"] else f"bkg_{_short}",
+            aleph_ip    = _cfg.get("aleph_ip_convention", config.get("aleph_ip_convention", "standard")),
             weights_dir = WEIGHTS_DIR,
             container   = CONTAINER,
         resources:
@@ -60,5 +62,6 @@ for _ds, _cfg in DATASETS.items():
                 --side {params.side} \
                 --chunk-size {params.chunk_size} \
                 --row-group-size {params.row_group} \
+                --aleph-ip-convention {params.aleph_ip:q} \
                 --seed {params.split_seed}
             """

@@ -217,6 +217,14 @@ loads. The reader defaults to `edm_source: fcc`. For ALEPH EDM4hep, set
 `edm_source: aleph` in the workflow YAML (globally or under a dataset), or
 pass `edm_source=aleph` when invoking `ntupelize.py` directly.
 
+Full ALEPH ntuples keep both impact-parameter conventions. At the merge/slim
+stage, set `aleph_ip_convention` in the workflow YAML globally or per dataset:
+`standard` (default) keeps the unsuffixed values; `aleph` uses the `_aleph`
+values for selected features when an alternate exists. FCC and ALEPH use the
+same `WANTED_COLUMNS` list, with `ClassBitset` also kept when present. The
+convention changes the values, not the unsuffixed output names or the set of
+features. Inputs without ALEPH alternates are unaffected.
+
 Note that `ntupelizer/config/ntupelizer.yaml` and
 `ntupelizer/config/ntupelizer_base/` are unused legacy configs; `new.yaml` there
 is a stale duplicate of the branch list and editing it has no effect.
@@ -248,8 +256,8 @@ event's reconstructed candidates. For example, `reco_cand_signed_dxy` and
 `reco_cand_signed_dxy_aleph` use the same tracks and reference but different
 distance and sign rules. The `_aleph` uncertainties also include the
 [`fm-data`](https://github.com/HEP-KBFI/fm-data) beam-width correction.
-The merge stage keeps both columns of each pair. FCC input does not write any
-`_aleph` columns.
+The merge stage keeps one column for each selected feature, as specified by
+`aleph_ip_convention`. FCC input does not write any `_aleph` columns.
 
 `event_has_vertex` indicates whether a primary vertex was reconstructed. In
 ALEPH Parquet, `event_vertex_*` stores its coordinates (zero when missing),

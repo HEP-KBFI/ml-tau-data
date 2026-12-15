@@ -4,6 +4,7 @@ Usage:
     merge_files.py -i <input_dir> -o <output_dir> -s <sample_shortname> -f <train_frac>
                    [-w <weights_dir> --side <side>]
                    [--chunk-size <n>] [--row-group-size <n>] [--seed <n>]
+                   [--aleph-ip-convention <mode>]
 
 Options:
     -i <input_dir>         Directory containing the per-file .parquet inputs.
@@ -26,6 +27,7 @@ Options:
                            [default: 1024]
     --seed <n>             Random seed for the train/test assignment and the
                            in-buffer shuffle. [default: None]
+    --aleph-ip-convention <mode>  Use standard or ALEPH IP values. [default: standard]
 
 The inputs are consumed one row group at a time: each row group is normalised,
 weighted, split between train and test, and appended to that split's fill
@@ -54,6 +56,9 @@ import tqdm
 from docopt import docopt
 
 from ntupelizer.tools import general as g
+from ntupelizer.tools.slim_columns import (
+    ALEPH_IP_CONVENTIONS, WANTED_COLUMNS, project_columns, slim_column_sources,
+)
 
 # Allow importing weight_tools from the tools directory (it imports its
 # siblings by bare module name), matching compute_weights.py / apply_weights.py.
@@ -129,56 +134,13 @@ def _normalize_p4(data):
     return ak.Array(out)
 
 
-def _discover_columns(files, wanted_columns):
-    """Select requested columns and preserve ALEPH class words and lifetime variants."""
-    first = ak.from_parquet(files[0])
-    available = first.fields
-    columns = [c for c in wanted_columns if c in available]
-    if "ClassBitset" in available and "ClassBitset" not in columns:
-        columns.append("ClassBitset")
-    for alternate in available:
-        if alternate.startswith(("reco_cand_", "event_reco_cand_")) and alternate.endswith("_aleph"):
-            for column in (alternate.removesuffix("_aleph"), alternate):
-                if column in available and column not in columns:
-                    columns.append(column)
-    missing = [c for c in wanted_columns if c not in available]
+def _discover_columns(files, wanted_columns, aleph_ip_convention="standard"):
+    available = pq.read_schema(files[0]).names
+    columns = slim_column_sources(available, aleph_ip_convention, wanted_columns)
+    missing = [c for c in wanted_columns if c not in columns]
     if missing:
         print(f"Columns not in file (skipping): {missing}")
     return columns
-
-
-WANTED_COLUMNS = [
-    "file_id",
-    "event_id",
-    # basic reco inputs
-    "reco_jet_p4",
-    "reco_cand_p4s",
-    "reco_cand_charges",
-    "reco_cand_pdgs",
-    # advanced reco inputs: track impact parameters
-    "reco_cand_signed_dz",
-    "reco_cand_dz_error",
-    "reco_cand_signed_dxy",
-    "reco_cand_dxy_error",
-    # targets
-    "gen_jet_p4",  # generated jet p4
-    "gen_jet_tau_p4",  # tau visible momentum, excluding neutrino
-    "gen_jet_tau_full_p4",  # tau momentum including the neutrino
-    "gen_jet_tau_vis_energy",  # == gen_jet_tau_p4.energy, carried for convenience
-    "gen_jet_tau_decaymode",  # tau decay mode
-    "gen_jet_tau_decaymode_rare",  # 12 most common modes, 15 = other (DecayProductNtupelizer only)
-    "gen_jet_tau_charge",
-    # tau decay vertex: the tau's MCParticles.endpoint, an absolute position.
-    # Subtract the primary vertex to get a displacement.
-    "gen_jet_tau_DV_x",
-    "gen_jet_tau_DV_y",
-    "gen_jet_tau_DV_z",
-    # tau daughter info (only present with DecayProductNtupelizer)
-    "gen_jet_tau_vis_daughter_p4s",
-    "gen_jet_tau_vis_daughter_pdgs",
-    "gen_jet_tau_vis_daughter_pdgs_rare",  # K0_S kept as one 310, not its pions
-    "gen_jet_tau_vis_daughter_charges",
-]
 
 
 def input_files(path):
@@ -216,9 +178,8 @@ def iter_row_groups(files, columns, weighter=None):
             print(f"WARNING: {path} holds no jets, skipping")
             continue
         for rg in range(metadata["num_row_groups"]):
-            data = _normalize_p4(
-                ak.from_parquet(path, row_groups=[rg], columns=columns)
-            )
+            data = ak.from_parquet(path, row_groups=[rg], columns=list(columns.values()))
+            data = _normalize_p4(project_columns(data, columns))
             if weighter is not None:
                 data = ak.with_field(data, weighter(data), "cls_weight")
             yield data
@@ -433,6 +394,7 @@ def fill_splits(
     row_group_size=DEFAULT_ROW_GROUP_SIZE,
     weighter=None,
     seed=None,
+    aleph_ip_convention="standard",
 ):
     """Stream the inputs of one sample into weighted train/test chunk files.
 
@@ -444,7 +406,7 @@ def fill_splits(
     chunk_size events apart from the last one of each split.
     """
     files = input_files(input_dir)
-    columns = _discover_columns(files, WANTED_COLUMNS)
+    columns = _discover_columns(files, WANTED_COLUMNS, aleph_ip_convention)
     n_total = count_events(files)
     n_test_left = n_total - int(n_total * train_frac)
     n_left = n_total
@@ -504,6 +466,9 @@ if __name__ == "__main__":
     weights_dir = args["-w"]
     side = args["--side"]
     seed = None if args["--seed"] in (None, "None") else int(args["--seed"])
+    aleph_ip_convention = args["--aleph-ip-convention"]
+    if aleph_ip_convention not in ALEPH_IP_CONVENTIONS:
+        raise SystemExit("--aleph-ip-convention must be 'standard' or 'aleph'")
 
     weighter = load_weighter(weights_dir, side)
 
@@ -524,4 +489,5 @@ if __name__ == "__main__":
         row_group_size=row_group_size,
         weighter=weighter,
         seed=seed,
+        aleph_ip_convention=aleph_ip_convention,
     )
