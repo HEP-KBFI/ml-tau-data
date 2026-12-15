@@ -23,6 +23,9 @@ rule ntupelize:
         is_signal                   = lambda wc: DATASETS[wc.dataset]["is_signal"],
         ntupelizer_class            = NTUPELIZER_CLASS,
         edm_source_override         = lambda wc: edm_source_override(wc.dataset),
+        gen_particles_without_parents = lambda wc: DATASETS[wc.dataset].get(
+            "gen_particles_without_parents", False
+        ),
         replace_intermediate_mesons = config.get("replace_intermediate_mesons", True),
         include_leptonic_tau_decays = config.get("include_leptonic_tau_decays", False),
         container                   = CONTAINER,
@@ -57,6 +60,7 @@ rule ntupelize:
                     ++is_signal={params.is_signal} \
                     ++ntupelizer_class={params.ntupelizer_class} \
                     {params.edm_source_override:q} \
+                    gen_particles_without_parents={params.gen_particles_without_parents} \
                     ++replace_intermediate_mesons={params.replace_intermediate_mesons} \
                     ++include_leptonic_tau_decays={params.include_leptonic_tau_decays} \
                     hydra.run.dir=/tmp \

@@ -30,3 +30,4 @@ datasets:
         short_name: bhabha
         is_signal: false
         train_frac: 0.9
+        gen_particles_without_parents: true

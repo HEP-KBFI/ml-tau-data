@@ -76,6 +76,9 @@ class EDM4HEPNtupelizer:
         self.track_collection = self.cfg.track_collection
         self.vertex_collection = self.cfg.vertex_collection
         self.is_aleph = self.cfg.get("edm_source") == "aleph"
+        self.gen_particles_without_parents = self.is_aleph and self.cfg.get(
+            "gen_particles_without_parents", False
+        )
         if self.is_aleph:
             self.reco_particles_collection = "RecoParticles"
             self.track_collection = "Tracks"
@@ -178,7 +181,9 @@ class EDM4HEPNtupelizer:
             arrays=arrays, p_type=self.reco_particles_collection
         ).results
         mc_particles, mc_particles_p4 = pfl.MCParticleFilter(
-            arrays=arrays, p_type=self.cfg.mc_particles_collection
+            arrays=arrays,
+            p_type=self.cfg.mc_particles_collection,
+            select_parentless=self.gen_particles_without_parents,
         ).results
         print("Clustering reco jets ...")
         reco_jets, reco_constituent_indices = cl.RecoJetClusterer(
@@ -399,10 +404,11 @@ class PodioROOTNtuplelizer(EDM4HEPNtupelizer):
             print(f"{path} file has {tree.num_entries} entries")
             arrays = tree.arrays(branches)
             if self.is_aleph:
-                status_branch = f"{self.mc_particles_collection}.generatorStatus"
-                event_branch = "EventHeader.eventNumber"
-                event_numbers = ak.firsts(arrays[event_branch]) if event_branch in arrays.fields else None
-                arrays[status_branch] = _decode_aleph_statuses(arrays[status_branch], event_numbers)
+                if not self.gen_particles_without_parents:
+                    status_branch = f"{self.mc_particles_collection}.generatorStatus"
+                    event_branch = "EventHeader.eventNumber"
+                    event_numbers = ak.firsts(arrays[event_branch]) if event_branch in arrays.fields else None
+                    arrays[status_branch] = _decode_aleph_statuses(arrays[status_branch], event_numbers)
                 prefix = self.reco_particles_collection
                 pid_type = arrays["ParticleID.type"]
                 arrays[f"{prefix}.PDG"] = aleph.reco_pdg(pid_type, arrays[f"{prefix}.charge"])
