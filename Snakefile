@@ -23,12 +23,18 @@ a few lines belongs in ntupelizer/scripts/, where it can be imported and tested
 rather than living inside a shell string.
 """
 
-# Snakemake reads this at startup and makes its contents available as the global
-# 'config' dict throughout all rules and Python code in every included file. The
-# path is relative to the working directory where you invoke snakemake — which is
-# the repo root when running from there.  Dataset-level config lives here;
-# processing config lives elsewhere under ntupelizer/config/.
-configfile: "ntupelizer/config/workflow.yaml"
+import yaml
+from snakemake.utils import update_config
+
+if not workflow.overwrite_configfiles:
+  configfile: "ntupelizer/config/workflow-fcc.yaml"
+
+base_path = config.pop("extends", None)
+if base_path is not None:
+  with open(base_path) as base_file:
+    defaults = yaml.safe_load(base_file)
+  update_config(defaults, config)
+  config.update(defaults)
 
 # Expand shell variables defined in the YAML config file
 import os

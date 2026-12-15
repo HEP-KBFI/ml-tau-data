@@ -49,7 +49,7 @@ normalization or sampling to choose the relative contribution of each class.
 The configured `n_files_per_sample` limits the number of events read **per
 dataset** when positive. Every background merge uses its own matrix.
 
-Final outputs land in `output_dir` (configured in `ntupelizer/config/workflow.yaml`):
+Final outputs land in the `output_dir` set in the selected workflow config:
 
 ```
 <output_dir>/
@@ -75,7 +75,7 @@ in the all-sample shape comparisons.
 
 Every split is a numbered series of files starting at `_00000`. The index is
 zero-padded to five digits, so a plain lexicographic listing is already in chunk
-order. Set `chunk_size` in `workflow.yaml` to change the events per file
+order. Set `chunk_size` in your workflow config to change the events per file
 (default 100000).
 
 `row_group_size` (default 1024) sets the parquet row group size inside those
@@ -161,7 +161,13 @@ ntupelizer scripts by hand on the host, outside the container.
 
 ## Configuration
 
-Edit `ntupelizer/config/workflow.yaml` before running:
+Edit `ntupelizer/config/workflow-fcc.yaml` for FCC, or
+`ntupelizer/config/workflow-aleph.yaml` for ALEPH. Both inherit shared settings
+from `ntupelizer/config/workflow-base.yaml` via `extends`. Change the base for
+both workflows, or set a value in a derived file to override it there only.
+Select ALEPH with `--configfile ntupelizer/config/workflow-aleph.yaml`.
+
+Example settings:
 
 ```yaml
 output_dir: /path/to/output          # where final Parquets are written
@@ -428,7 +434,9 @@ rules/                             # one file per stage, included by the Snakefi
   validation.smk                   # stage 4
 ntupelizer/
   config/
-    workflow.yaml                  # dataset paths, output dirs, weight settings
+    workflow-base.yaml             # shared workflow defaults
+    workflow-fcc.yaml              # FCC dataset paths and output dirs
+    workflow-aleph.yaml            # ALEPH dataset paths and output dirs
     workflow_test.yaml             # same, for a subset test run
     podio_root_ntupelizer.yaml     # EDM4HEP/PodioROOT ntupelizer config (Hydra)
     weighting.yaml                 # (p, theta) binning for the weight matrices
