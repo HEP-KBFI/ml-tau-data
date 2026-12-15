@@ -251,7 +251,7 @@ def lifetime_columns(events, reco_collection, track_collection):
     reference = {
         "event_ref_x": ref_x, "event_ref_y": ref_y, "event_ref_z": ref_z,
         "event_beam_sigma_x": sigma_x, "event_beam_sigma_y": sigma_y,
-        "event_ref_from_beamspot": from_beamspot,
+        "event_ref_from_beamspot": ak.values_astype(from_beamspot, np.int32),
     }
     return (
         table(ip_3d, ip_2d, pca_3d, errors_3d),
