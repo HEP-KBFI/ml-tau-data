@@ -43,16 +43,12 @@ class GenTauInfoMatcher:
             "tau_charge",
             "tau_daughter_PDG",
         ]
-        # The numeric fill values are floats on purpose.  A Python int here would
-        # be a different dtype from the real (float) values, so a file in which
-        # nothing matched would write int64 columns while every other file writes
-        # float64 -- and the per-batch ParquetWriter in the Snakefile fixes its
-        # schema from the first file it reads, so one such file aborts the batch.
-        # tau_decaymode stays an int because its real values are ints too.
+        # Match the real values' dtypes even in files with no matched taus:
+        # decay mode and charge are integers, while energy and positions are floats.
         self.fill_values = {
             "tau_vis_energy": 0.0,
             "tau_decaymode": -1,
-            "tau_charge": -999.0,
+            "tau_charge": -999,
             # The dummy must be in exactly the schema `reinitialize_p4` returns
             # (vector's rho/phi/eta/t field names), because these fill values sit
             # in the same array as the real tau p4s.  A literal

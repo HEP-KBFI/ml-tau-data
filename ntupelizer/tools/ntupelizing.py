@@ -7,6 +7,7 @@ import uproot
 from omegaconf import DictConfig, OmegaConf
 from particle import pdgid
 
+from ntupelizer.tools import aleph
 from ntupelizer.tools import clustering as cl
 from ntupelizer.tools import gen_tau_info_matcher as gtim
 from ntupelizer.tools import general as g
@@ -17,6 +18,48 @@ from ntupelizer.tools.tau_decaymode import (
   LEPTONIC_DECAY_MODE,
   MIXED_DECAY_MODE,
 )
+
+
+# LUHEPC/PYHEPC maps KS 1-10 to 1, 11-20 to 2, 21-30 to 3, and others to 0.
+# Only the supported JETSET 7.4 codes are accepted (hep-ph/9508391, hep-ph/0603175).
+_HEPMC_STATUS_BY_KS = {
+    1: 1,  # Undecayed particle or unfragmented single/last parton.
+    2: 1,  # Unfragmented parton followed by more in the same colour singlet.
+    3: 1,  # Unfragmented parton with special colour-flow information.
+    4: 1,  # Particle that did not decay within the allowed volume.
+    5: 1,  # Particle marked by the user for forced decay.
+    11: 2,  # Decayed particle or fragmented single/last parton.
+    12: 2,  # Fragmented parton followed by more in the singlet, or mixed B decay.
+    13: 2,  # Parton removed during a special colour-flow rearrangement.
+    14: 2,  # Parton that branched, with special colour-flow information.
+    15: 2,  # Particle forced to decay by user intervention.
+    21: 3,  # Event documentation line.
+}
+
+
+def _decode_aleph_statuses(history_codes, event_numbers=None):
+    counts = ak.to_numpy(ak.num(history_codes, axis=1))
+    codes = ak.to_numpy(ak.flatten(history_codes, axis=1), allow_missing=False)
+    if codes.size and not np.issubdtype(codes.dtype, np.integer):
+        raise ValueError("ALEPH FKIN history codes must be integers")
+
+    ks = codes // 10000
+    statuses = np.full(codes.shape, -1, dtype=np.int32)
+    statuses[codes == 0] = 0  # No generator history (e.g. GALEPH-created particles).
+    for source, target in _HEPMC_STATUS_BY_KS.items():
+        statuses[ks == source] = target
+
+    if np.any(statuses < 0):
+        index = np.argmin(statuses)
+        offsets = np.concatenate(([0], np.cumsum(counts)))
+        event_index = np.searchsorted(offsets, index, side="right") - 1
+        event_id = event_numbers[event_index] if event_numbers is not None else None
+        event_label = f"event {event_id}" if event_id is not None else f"entry {event_index}"
+        raise ValueError(
+            f"Unsupported FKIN history code {codes[index]} (KS {ks[index]}), "
+            f"{event_label}, FKIN row {index - offsets[event_index] + 1}"
+        )
+    return ak.unflatten(statuses, counts)
 
 
 class EDM4HEPNtupelizer:
@@ -32,6 +75,14 @@ class EDM4HEPNtupelizer:
         self.keep_event_metadata = self.cfg.keep_event_metadata
         self.track_collection = self.cfg.track_collection
         self.vertex_collection = self.cfg.vertex_collection
+        self.is_aleph = self.cfg.get("edm_source") == "aleph"
+        self.gen_particles_without_parents = self.is_aleph and self.cfg.get(
+            "gen_particles_without_parents", False
+        )
+        if self.is_aleph:
+            self.reco_particles_collection = "RecoParticles"
+            self.track_collection = "Tracks"
+            self.vertex_collection = "Vertices"
         self.lifetime_vars = self.cfg.lifetime_vars
         self.signed_lifetime_vars = self.cfg.signed_lifetime_vars
         self.debug = debug
@@ -63,7 +114,7 @@ class EDM4HEPNtupelizer:
             "gen_jet_tau_decaymode": ak.values_astype(
                 ak.ones_like(gen_jets.eta) * -1, np.int64
             ),
-            "gen_jet_tau_charge": ak.ones_like(gen_jets.eta) * -999,
+            "gen_jet_tau_charge": ak.full_like(gen_jets.eta, -999, dtype=np.int64),
             # `filler` is already in the standard schema, so it matches the signal
             # p4s field-for-field.  Re-zipping it under {pt, eta, phi, energy}
             # would rename vector's rho/t coordinates and make the background
@@ -127,10 +178,12 @@ class EDM4HEPNtupelizer:
                 np.full(len(event_ids), self._get_file_id(input_path), dtype=np.int64)
             )
         reco_particles, reco_particles_p4 = pfl.RecoParticleFilter(
-            arrays=arrays, p_type=self.cfg.reco_particles_collection
+            arrays=arrays, p_type=self.reco_particles_collection
         ).results
         mc_particles, mc_particles_p4 = pfl.MCParticleFilter(
-            arrays=arrays, p_type=self.cfg.mc_particles_collection
+            arrays=arrays,
+            p_type=self.cfg.mc_particles_collection,
+            select_parentless=self.gen_particles_without_parents,
         ).results
         print("Clustering reco jets ...")
         reco_jets, reco_constituent_indices = cl.RecoJetClusterer(
@@ -164,40 +217,52 @@ class EDM4HEPNtupelizer:
         # Calculate lifetime variables ONCE for all filtered particles
         # (find_all_track_pcas internally filters PDG != 0)
         # =====================================================================
-        valid_particle_mask = reco_particles["PDG"] != 0
-        all_particle_lifetime_info = lt.find_all_track_pcas(
-            events=arrays,
-            reco_particle_collection=self.reco_particles_collection,
-            track_collection=self.track_collection,
-            vertex_collection=self.vertex_collection,
-            valid_particle_mask=valid_particle_mask,
-            debug=self.debug,
-        )
+        event_reference = {}
+        aleph_lifetime = None
+        if self.is_aleph:
+            all_particle_lifetime_info, aleph_lifetime, event_reference = aleph.lifetime_columns(
+                arrays, self.reco_particles_collection, self.track_collection
+            )
+        else:
+            all_particle_lifetime_info = lt.find_all_track_pcas(
+                events=arrays,
+                reco_particle_collection=self.reco_particles_collection,
+                track_collection=self.track_collection,
+                vertex_collection=self.vertex_collection,
+                valid_particle_mask=reco_particles["PDG"] != 0,
+                debug=self.debug,
+            )
 
         # =====================================================================
         # Assign lifetime variables to jet constituents using indices
         # =====================================================================
-        lifetime_info = lt.assign_lifetime_vars_to_jets(
-            all_particle_lifetime_info=all_particle_lifetime_info,
-            reco_jet_constituent_indices=reco_jet_constituent_indices,
-            reco_jets=reco_jets,
-            lifetime_vars=self.lifetime_vars,
-            signed_lifetime_vars=self.signed_lifetime_vars,
-        )
+        def jet_lifetime(particle_lifetime, sign_impact_parameter=None):
+            options = dict(
+                all_particle_lifetime_info=particle_lifetime,
+                reco_jets=reco_jets,
+                lifetime_vars=self.lifetime_vars,
+                signed_lifetime_vars=self.signed_lifetime_vars,
+                sign_impact_parameter=sign_impact_parameter,
+            )
+            return (
+                lt.assign_lifetime_vars_to_jets(
+                    reco_jet_constituent_indices=reco_jet_constituent_indices, **options
+                ),
+                lt.replicate_lifetime_vars_per_jet(**options),
+            )
 
-        # =====================================================================
-        # Add event-level reco candidate info for each jet
-        # For each jet, attach ALL reco candidates from that event (not just constituents)
-        # This is useful for e.g. attention-based models that need full event context
-        # =====================================================================
-        event_lifetime_info = lt.replicate_lifetime_vars_per_jet(
-            all_particle_lifetime_info=all_particle_lifetime_info,
-            reco_jets=reco_jets,
-            lifetime_vars=self.lifetime_vars,
-            signed_lifetime_vars=self.signed_lifetime_vars,
-        )
+        lifetime_info, event_lifetime_info = jet_lifetime(all_particle_lifetime_info)
+        if aleph_lifetime is not None:
+            for output, alternate in zip(
+                (lifetime_info, event_lifetime_info),
+                jet_lifetime(aleph_lifetime, aleph.sign_impact_parameter),
+            ):
+                output.update({
+                    f"{name}_aleph": values for name, values in alternate.items()
+                    if name.startswith(("dxy", "dz", "d3", "pca_", "signed_"))
+                })
 
-        # Add event-level reco candidate p4s for each jet
+        # Add event-level reco candidates for each jet, not just its constituents.
         event_reco_cand_p4s = ak.from_iter(
             [
                 [reco_particles_p4[j] for _ in range(len(reco_jets[j]))]
@@ -250,7 +315,15 @@ class EDM4HEPNtupelizer:
         # FastJet returns jets in {energy, x, y, z} Cartesian form.
         reco_jets_p4 = g.reinitialize_p4(reco_jets)
         gen_jets_p4 = g.reinitialize_p4(gen_jets)
+        vertex = lt.primary_vertex_positions(arrays, self.vertex_collection)
+        event_columns = {"event_has_vertex": ak.values_astype(~ak.is_none(vertex), np.int32)}
+        if self.is_aleph:
+            event_columns.update(event_reference)
+            event_columns.update({
+                f"event_vertex_{axis}": aleph.CM_TO_MM * ak.fill_none(vertex[axis], 0.0) for axis in "xyz"
+            })
         combined_dict = {
+            **{name: ak.broadcast_arrays(values, reco_jets_p4.pt)[0] for name, values in event_columns.items()},
             # Reco jet p4s
             "reco_jet_p4": reco_jets_p4,
             # Gen jet p4s
@@ -270,6 +343,10 @@ class EDM4HEPNtupelizer:
             "event_reco_cand_pdgs": event_reco_cand_pdgs,
             "event_reco_cand_charges": event_reco_cand_charges,
         }
+        if self.is_aleph:
+            combined_dict["ClassBitset"] = ak.broadcast_arrays(
+                arrays["ClassBitset"][:, None], reco_jets_p4.pt, depth_limit=2
+            )[0]
         if self.keep_event_metadata:
             file_ids_per_jet, event_ids_per_jet, _ = ak.broadcast_arrays(
                 file_ids, event_ids, reco_jets_p4.pt
@@ -326,12 +403,27 @@ class PodioROOTNtuplelizer(EDM4HEPNtupelizer):
             tree = in_file[tree_path]
             print(f"{path} file has {tree.num_entries} entries")
             arrays = tree.arrays(branches)
+            if self.is_aleph:
+                if not self.gen_particles_without_parents:
+                    status_branch = f"{self.mc_particles_collection}.generatorStatus"
+                    event_branch = "EventHeader.eventNumber"
+                    event_numbers = ak.firsts(arrays[event_branch]) if event_branch in arrays.fields else None
+                    arrays[status_branch] = _decode_aleph_statuses(arrays[status_branch], event_numbers)
+                prefix = self.reco_particles_collection
+                pid_type = arrays["ParticleID.type"]
+                arrays[f"{prefix}.PDG"] = aleph.reco_pdg(pid_type, arrays[f"{prefix}.charge"])
+                arrays[f"{prefix}.mass"] = aleph.reco_mass(pid_type, arrays[f"{prefix}.mass"])
+                for point in ("vertex", "endpoint"):
+                    for axis in "xyz":
+                        branch = f"{self.mc_particles_collection}.{point}.{axis}"
+                        if branch in arrays.fields:
+                            arrays[branch] = aleph.CM_TO_MM * arrays[branch]
             # --- Reco ↔ MC truth indices ---
             arrays["idx_reco"] = arrays["_RecoMCTruthLink_from.index"]
             arrays["idx_mc"] = arrays["_RecoMCTruthLink_to.index"]
             arrays["mc_weight"] = arrays["RecoMCTruthLink.weight"]
             # --- Reco ↔ track indices ---
-            arrays["idx_track"] = arrays["_PandoraPFOs_tracks.index"]
+            arrays["idx_track"] = arrays[f"_{self.reco_particles_collection}_tracks.index"]
         return arrays
 
 

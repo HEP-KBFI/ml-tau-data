@@ -39,18 +39,22 @@ class ParticleFilter:
 
 
 class MCParticleFilter(ParticleFilter):
-    def __init__(self, arrays, p_type: str = "MCParticles"):
+    def __init__(self, arrays, p_type: str = "MCParticles", *, select_parentless: bool = False):
+        self.select_parentless = select_parentless
         super().__init__(arrays=arrays, p_type=p_type)
 
     def _filter_particles(self):
-        """Picks only stable (status=1) particles and removes all neutrinos from the MC particles collection"""
-        stable_pythia_mask = self.particles["generatorStatus"] == 1
+        """Keep non-neutrinos that are stable or, in parentless mode, have no parents."""
+        if self.select_parentless:
+            generator_mask = self.particles["parents_begin"] == self.particles["parents_end"]
+        else:
+            generator_mask = self.particles["generatorStatus"] == 1
         neutrino_mask = (
             (abs(self.particles["PDG"]) != 12)
             * (abs(self.particles["PDG"]) != 14)
             * (abs(self.particles["PDG"]) != 16)
         )
-        particle_mask = stable_pythia_mask * neutrino_mask
+        particle_mask = generator_mask & neutrino_mask
         stable_mc_particles = ak.Array(
             {
                 field: self.particles[field][particle_mask]

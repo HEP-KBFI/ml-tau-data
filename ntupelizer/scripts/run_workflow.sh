@@ -11,7 +11,7 @@ set -euo pipefail
 
 PYTHON_BIN="${PYTHON:-python3}"
 SNAKEFILE="Snakefile"
-CONFIG="ntupelizer/config/workflow.yaml"
+CONFIG="ntupelizer/config/workflow-fcc.yaml"
 CORES=1
 SLURM=false
 EXTRA_ARGS=()

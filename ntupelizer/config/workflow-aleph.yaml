@@ -1,0 +1,33 @@
+extends: ntupelizer/config/workflow-base.yaml
+output_dir: /local/${USER}/1215_ParTauDETR_ALEPH_dataset
+temp_dir: /local/${USER}/tmp/ntupelized_tmp_aleph # ntupelized batches; kept, so stages 2-5 can be re-run without re-ntupelizing
+edm_source: aleph
+datasets:
+    kingal_koralz07_Z_tautau_ecm91p2:
+        input_dir: "/local/karl/aleph/2026Dec15/tautau/"
+        file_pattern: "*.root"
+        short_name: z
+        is_signal: true
+        train_frac: 0.9
+
+    kingal_hvfl05_Z_qqbar_ecm91p2:
+        input_dir: "/local/karl/aleph/2026Dec15/qq/"
+        file_pattern: "*.root"
+        short_name: qq
+        is_signal: false
+        train_frac: 0.9
+
+    kingal_koralz07_Z_mumu_ecm91p2:
+        input_dir: "/local/karl/aleph/2026Dec15/mumu/"
+        file_pattern: "*.root"
+        short_name: mm
+        is_signal: false
+        train_frac: 0.9
+
+    bhwide_bhabha_ecm91p2:
+        input_dir: "/local/karl/aleph/2026Dec15/bhabha-bhwide/"
+        file_pattern: "*.root"
+        short_name: bhabha
+        is_signal: false
+        train_frac: 0.9
+        gen_particles_without_parents: true

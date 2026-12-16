@@ -23,7 +23,7 @@ TEMP_DIR   = config.get("temp_dir", "/tmp/ml_tau_ntupelized")
 SPLITS = ["train", "test"]
 
 # Which ntupelizer class to use across the entire workflow.
-# Override via workflow.yaml or snakemake --config ntupelizer_class=DecayProductNtupelizer
+# Override in the workflow config or via --config ntupelizer_class=DecayProductNtupelizer
 NTUPELIZER_CLASS = config.get("ntupelizer_class", "PodioROOTNtuplelizer")
 
 # Short name for each dataset, looked up at DAG-construction time.
@@ -41,7 +41,7 @@ WEIGHTS_DIR = f"{OUTPUT_DIR}/weights"
 # Maximum number of events (jets) per output .parquet file.  Each split is
 # written as a numbered series of files instead of one big file, so that the
 # training dataloader can stream / shard them and no single file has to be read
-# in full.  Override via workflow.yaml (chunk_size) or --config chunk_size=...
+# in full. Override in the workflow config or via --config chunk_size=...
 CHUNK_SIZE = config.get("chunk_size", 100_000)
 
 # Rows per parquet row group inside those files.  Row groups are the unit of a

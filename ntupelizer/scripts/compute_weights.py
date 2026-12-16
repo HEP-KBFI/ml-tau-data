@@ -1,7 +1,7 @@
 """Compute theta/p weight matrices for signal and every background sample.
 
 Bins are read from the Hydra config 'weighting' (ntupelizer/config/weighting.yaml).
-Operational parameters map directly to the keys under 'weights:' in workflow.yaml.
+Operational parameters map directly to the keys under 'weights:' in the workflow config.
 
 The weight matrix is only a 2D histogram of (theta, p) of the gen jets, so it is
 accumulated one input file at a time and only the gen_jet_p4 column is read.
@@ -30,9 +30,9 @@ Options:
                            directories of <short>_<split>_<index>.parquet files.
                            Omit it to use every parquet in the directory.
     -n <n_events>          Max number of events to histogram per sample
-                           (n_files_per_sample in workflow.yaml). [default: -1]
+                           (n_files_per_sample in the workflow config). [default: -1]
     -p                     Produce diagnostic weight-matrix plots
-                           (produce_plots in workflow.yaml). [default: False]
+                           (produce_plots in the workflow config). [default: False]
 """
 
 import os

@@ -3,6 +3,11 @@
 # Using a batch index wildcard instead of a per-file stem wildcard keeps the
 # DAG size at O(N_files / BATCH_SIZE) rather than O(N_files), making DAG
 # construction fast even with thousands of input files.
+def edm_source_override(dataset):
+    source = DATASETS[dataset].get("edm_source", config.get("edm_source"))
+    return [] if source is None else [f"edm_source={source}"]
+
+
 rule ntupelize:
     input:
         # Resolve the list of ROOT files for this batch index.
@@ -17,6 +22,10 @@ rule ntupelize:
     params:
         is_signal                   = lambda wc: DATASETS[wc.dataset]["is_signal"],
         ntupelizer_class            = NTUPELIZER_CLASS,
+        edm_source_override         = lambda wc: edm_source_override(wc.dataset),
+        gen_particles_without_parents = lambda wc: DATASETS[wc.dataset].get(
+            "gen_particles_without_parents", False
+        ),
         replace_intermediate_mesons = config.get("replace_intermediate_mesons", True),
         include_leptonic_tau_decays = config.get("include_leptonic_tau_decays", False),
         container                   = CONTAINER,
@@ -50,6 +59,8 @@ rule ntupelize:
                     ++output_path="{params.per_file_tmp}/$stem.parquet" \
                     ++is_signal={params.is_signal} \
                     ++ntupelizer_class={params.ntupelizer_class} \
+                    {params.edm_source_override:q} \
+                    gen_particles_without_parents={params.gen_particles_without_parents} \
                     ++replace_intermediate_mesons={params.replace_intermediate_mesons} \
                     ++include_leptonic_tau_decays={params.include_leptonic_tau_decays} \
                     hydra.run.dir=/tmp \

@@ -756,6 +756,17 @@ def calc_signed_impact_parameters(
     return signed_ips
 
 
+def primary_vertex_positions(events: ak.Array, vertex_collection: str) -> ak.Array:
+    """Return the first primary vertex position, or None, for each event."""
+    positions = ak.zip({
+        axis: events[f"{vertex_collection}.position.{axis}"] for axis in ("x", "y", "z")
+    })
+    if vertex_collection == "Vertices":
+        primary_vertex_bit = 1 << 1
+        positions = positions[(events[f"{vertex_collection}.type"] & primary_vertex_bit) != 0]
+    return ak.firsts(positions)
+
+
 def find_all_track_pcas(
     events: ak.Array,
     reco_particle_collection: str = "PandoraPFOs",
@@ -822,10 +833,11 @@ def find_all_track_pcas(
     track_states_collection = f"_{track_collection}_trackStates"
     track_index_collection = f"_{reco_particle_collection}_tracks"
 
-    # Get primary vertices (one per event)
-    vertex_x_per_event = events[f"{vertex_collection}.position.x"][:, 0]
-    vertex_y_per_event = events[f"{vertex_collection}.position.y"][:, 0]
-    vertex_z_per_event = events[f"{vertex_collection}.position.z"][:, 0]
+    primary_vertices = primary_vertex_positions(events, vertex_collection)
+    has_pv = ak.to_numpy(~ak.is_none(primary_vertices))
+    vertex_x_per_event = ak.fill_none(primary_vertices.x, INVALID_VALUE)
+    vertex_y_per_event = ak.fill_none(primary_vertices.y, INVALID_VALUE)
+    vertex_z_per_event = ak.fill_none(primary_vertices.z, INVALID_VALUE)
 
     # Get particle data (jagged: [n_events, var_particles])
     tracks_begin = events[f"{reco_particle_collection}.tracks_begin"]
@@ -891,13 +903,10 @@ def find_all_track_pcas(
 
     # Get track indices using global flat indexing
     track_indices_flat_np = ak.to_numpy(track_indices_flat)
-    particle_track_links = np.where(
-        valid_for_lookup,
-        track_indices_flat_np[
-            np.minimum(global_track_begin, len(track_indices_flat_np) - 1)
-        ],
-        -1,
-    ).astype(np.int64)
+    particle_track_links = np.full(len(global_track_begin), -1, dtype=np.int64)
+    particle_track_links[valid_for_lookup] = track_indices_flat_np[
+        global_track_begin[valid_for_lookup]
+    ]
 
     # Convert to track state indices
     si_track_idx = particle_track_links * NUM_TRACK_STATES
@@ -909,7 +918,7 @@ def find_all_track_pcas(
     ts_offsets = np.concatenate([[0], np.cumsum(n_track_states_per_event)])
 
     # Valid mask: has track and within bounds
-    valid_track_mask = (particle_track_links >= 0) & (
+    valid_track_mask = has_pv[event_indices_np] & (particle_track_links >= 0) & (
         si_track_idx < n_track_states_per_event[event_indices_np]
     )
     valid_indices = np.where(valid_track_mask)[0]
@@ -1272,6 +1281,7 @@ def assign_lifetime_vars_to_jets(
     reco_jets: ak.Array,
     lifetime_vars: list = [],
     signed_lifetime_vars: list = [],
+    sign_impact_parameter=None,
 ) -> dict[str, ak.Array]:
     """
     Assign pre-computed lifetime variables to jet constituents using indices.
@@ -1300,19 +1310,7 @@ def assign_lifetime_vars_to_jets(
     # Build result dictionary with all lifetime variables
     result = {key: _get(key) for key in lifetime_vars}
 
-    # Calculate signed impact parameters
-    for ip_name in signed_lifetime_vars:
-        result[f"signed_{ip_name}"] = calc_all_signed_ip_for_jets(
-            result[ip_name],
-            result["pca_x"],
-            result["pca_y"],
-            result["pca_z"],
-            result["vertex_x"],
-            result["vertex_y"],
-            result["vertex_z"],
-            reco_jets,
-        )
-
+    _add_signed_lifetime(result, reco_jets, signed_lifetime_vars, sign_impact_parameter)
     return result
 
 
@@ -1321,6 +1319,7 @@ def replicate_lifetime_vars_per_jet(
     reco_jets: ak.Array,
     lifetime_vars: list = [],
     signed_lifetime_vars: list = [],
+    sign_impact_parameter=None,
 ) -> dict[str, ak.Array]:
     """
     Replicate pre-computed lifetime variables for all event reco candidates per jet.
@@ -1356,9 +1355,13 @@ def replicate_lifetime_vars_per_jet(
 
     result = {key: _replicate_for_jets(key) for key in lifetime_vars}
 
-    # Calculate signed impact parameters
+    _add_signed_lifetime(result, reco_jets, signed_lifetime_vars, sign_impact_parameter)
+    return result
+
+
+def _add_signed_lifetime(result, reco_jets, signed_lifetime_vars, sign_impact_parameter):
     for ip_name in signed_lifetime_vars:
-        result[f"signed_{ip_name}"] = calc_all_signed_ip_for_event_reco_cands(
+        arguments = (
             result[ip_name],
             result["pca_x"],
             result["pca_y"],
@@ -1368,8 +1371,11 @@ def replicate_lifetime_vars_per_jet(
             result["vertex_z"],
             reco_jets,
         )
-
-    return result
+        result[f"signed_{ip_name}"] = (
+            calc_all_signed_ip_for_jets(*arguments)
+            if sign_impact_parameter is None
+            else sign_impact_parameter(ip_name, *arguments)
+        )
 
 
 def get_event_reco_cand_lifetime_vars(

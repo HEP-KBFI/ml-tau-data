@@ -49,7 +49,7 @@ normalization or sampling to choose the relative contribution of each class.
 The configured `n_files_per_sample` limits the number of events read **per
 dataset** when positive. Every background merge uses its own matrix.
 
-Final outputs land in `output_dir` (configured in `ntupelizer/config/workflow.yaml`):
+Final outputs land in the `output_dir` set in the selected workflow config:
 
 ```
 <output_dir>/
@@ -75,7 +75,7 @@ in the all-sample shape comparisons.
 
 Every split is a numbered series of files starting at `_00000`. The index is
 zero-padded to five digits, so a plain lexicographic listing is already in chunk
-order. Set `chunk_size` in `workflow.yaml` to change the events per file
+order. Set `chunk_size` in your workflow config to change the events per file
 (default 100000).
 
 `row_group_size` (default 1024) sets the parquet row group size inside those
@@ -161,7 +161,13 @@ ntupelizer scripts by hand on the host, outside the container.
 
 ## Configuration
 
-Edit `ntupelizer/config/workflow.yaml` before running:
+Edit `ntupelizer/config/workflow-fcc.yaml` for FCC, or
+`ntupelizer/config/workflow-aleph.yaml` for ALEPH. Both inherit shared settings
+from `ntupelizer/config/workflow-base.yaml` via `extends`. Change the base for
+both workflows, or set a value in a derived file to override it there only.
+Select ALEPH with `--configfile ntupelizer/config/workflow-aleph.yaml`.
+
+Example settings:
 
 ```yaml
 output_dir: /path/to/output          # where final Parquets are written
@@ -213,9 +219,59 @@ standard jet-level ntuples, or `DecayProductNtupelizer` for the ParTauDETR
 
 Ntupelizer parameters (input collections, branch list, lifetime variables) are in
 `ntupelizer/config/podio_root_ntupelizer.yaml` — that is the file `ntupelize.py`
-loads. Note that `ntupelizer/config/ntupelizer.yaml` and
+loads. The reader defaults to `edm_source: fcc`. For ALEPH EDM4hep, set
+`edm_source: aleph` in the workflow YAML (globally or under a dataset), or
+pass `edm_source=aleph` when invoking `ntupelize.py` directly.
+
+Full ALEPH ntuples keep both impact-parameter conventions. At the merge/slim
+stage, set `aleph_ip_convention` in the workflow YAML globally or per dataset:
+`standard` (default) keeps the unsuffixed values; `aleph` uses the `_aleph`
+values for selected features when an alternate exists. FCC and ALEPH use the
+same `WANTED_COLUMNS` list, with `ClassBitset` also kept when present. The
+convention changes the values, not the unsuffixed output names or the set of
+features. Inputs without ALEPH alternates are unaffected.
+
+Note that `ntupelizer/config/ntupelizer.yaml` and
 `ntupelizer/config/ntupelizer_base/` are unused legacy configs; `new.yaml` there
 is a stale duplicate of the branch list and editing it has no effect.
+
+### Impact parameters: FCC and ALEPH
+
+The transverse plane is the x-y plane, perpendicular to the beam line. The z
+axis runs along the beam. FCC and ALEPH use the same distance formulas, but
+they can pick different points on the same track, even if given the same
+reference point.
+
+| | FCC-style columns (no suffix) | `fm-data` columns (`_aleph`, ALEPH input only) |
+|---|---|---|
+| Reference point | FCC input uses its reconstructed primary vertex. ALEPH input uses the same beam-spot-based reference as the `_aleph` columns. | Use the beam spot (or a track fit) for x and y, and the median z of selected tracks at their transverse closest approach for z. |
+| Point chosen on the track | For `dxy`, `dz`, and `d3`, minimize the full 3D distance to the reference. Fields ending in `_2d` minimize the x-y distance instead. | Minimize the x-y distance, ignoring z when choosing the track point. Both `dxy_aleph` and `dxy_2d_aleph` use this point, as do the corresponding `dz` and `d3` fields. |
+| Sign | Compare the displacement from the reference to the closest point in 3D with the jet direction in 3D, including when signing the `_2d` fields. | Compare only the x-y components for `dxy` and `d3`, and only the z components for `dz`. |
+
+For each set of fields, pick one point on the track, then measure all three
+distances there: `dxy` is the x-y distance, `dz` is the absolute difference
+in z, and `d3` is the full distance between the two points. Neither convention
+minimizes `dz` separately. For example, if the track is 1 mm away in x-y and
+3 mm away in z at its transverse closest point, the `_aleph` columns report
+unsigned values of 1 mm for `dxy` and 3 mm for `dz`. The 3D search can choose a different
+point if getting closer in z more than offsets getting farther away in x-y.
+Signs are assigned afterward.
+
+For ALEPH input, both definitions are saved for jet constituents and for the
+event's reconstructed candidates. For example, `reco_cand_signed_dxy` and
+`reco_cand_signed_dxy_aleph` use the same tracks and reference but different
+distance and sign rules. The `_aleph` uncertainties also include the
+[`fm-data`](https://github.com/HEP-KBFI/fm-data) beam-width correction.
+The merge stage keeps one column for each selected feature, as specified by
+`aleph_ip_convention`. FCC input does not write any `_aleph` columns.
+
+`event_has_vertex` indicates whether a primary vertex was reconstructed. In
+ALEPH Parquet, `event_vertex_*` stores its coordinates (zero when missing),
+and `event_ref_*` stores the separate reference used for the impact parameters.
+`ClassBitset` copies the event's EDM4hep classification words as a list of
+`uint32` values on each jet row. No event selection is applied to these bits.
+ALEPH can compute impact parameters without a reconstructed primary vertex.
+Positions and distances are in mm.
 
 ## Running the workflow
 
@@ -295,10 +351,14 @@ snakemake --configfile ntupelizer/config/workflow_test.yaml --profile ntupelizer
 
 ## ALEPH data
 
-ALEPH ntuple production has moved to its own repository,
-[lep-data](https://github.com/HEP-KBFI/lep-data). It shared no code with this
-workflow beyond the helpers in `ntupelizer/tools/features.py`, which were copied
-across.
+This repository can process ALEPH EDM4hep ROOT files into training Parquet
+ntuples using the same pipeline as FCC. In
+[the ALEPH workflow config](ntupelizer/config/workflow-aleph.yaml), set your input
+paths and add `edm_source: aleph` at the top level to select the ALEPH reader.
+Select that config with `--configfile ntupelizer/config/workflow-aleph.yaml`.
+
+For the separate ALEPH ntuple production workflow, see
+[aleph-sim](https://github.com/HEP-KBFI/aleph-sim).
 
 ## Misc
 
@@ -378,7 +438,9 @@ rules/                             # one file per stage, included by the Snakefi
   validation.smk                   # stage 4
 ntupelizer/
   config/
-    workflow.yaml                  # dataset paths, output dirs, weight settings
+    workflow-base.yaml             # shared workflow defaults
+    workflow-fcc.yaml              # FCC dataset paths and output dirs
+    workflow-aleph.yaml            # ALEPH dataset paths and output dirs
     workflow_test.yaml             # same, for a subset test run
     podio_root_ntupelizer.yaml     # EDM4HEP/PodioROOT ntupelizer config (Hydra)
     weighting.yaml                 # (p, theta) binning for the weight matrices
