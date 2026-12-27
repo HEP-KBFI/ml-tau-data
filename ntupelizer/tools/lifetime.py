@@ -44,6 +44,11 @@ ArrayLike = np.ndarray | ak.Array
 # track has a positive IP error.
 INVALID_VALUE = 0.0
 NUM_TRACK_STATES = 4  # Number of track states stored per track
+TRACK_STATE_AT_IP = 1  # trackStates.location of the state at the interaction point
+
+# Tracks further than this from the beam-spot centre in z [mm] are not used to estimate
+# the vertex z. The luminous region has sigma_z = 0.4 mm (91 GeV) to 1.2 mm (365 GeV).
+VERTEX_FALLBACK_MAX_ABS_Z = 5.0
 
 
 # =============================================================================
@@ -82,6 +87,87 @@ def calc_track_origin_vectorized(
     y0 = yr + np.cos(phi) * d0
     z0_prime = z0 + zr
     return x0, y0, z0_prime
+
+
+# =============================================================================
+# Event Vertex
+# =============================================================================
+
+
+def get_event_vertices(
+    events: ak.Array,
+    vertex_collection: str = "PrimaryVertices",
+    track_collection: str = "SiTracks_Refitted",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Primary vertex of every event, with z estimated from the tracks if no vertex was found.
+
+    If LCFIPlus finds no primary vertex, it stores the centre of the beam spot, exactly
+    (0, 0, 0), instead. This happens in ~70% of the Z->tautau events (few tracks, all
+    displaced) but almost never in Z->qq. x and y are then still good to a few um, but z
+    is wrong by the length of the luminous region (0.4 mm at 91 GeV), which is much larger
+    than the impact parameters of tau decay tracks and enters the 3D PCA dxy and dz.
+
+    For these events z is replaced by the median z of all tracks of the event at their
+    transverse PCA to the beam line, using tracks with |z| < VERTEX_FALLBACK_MAX_ABS_Z.
+    Without such tracks z stays 0. Fitted vertices are not changed.
+
+    Args:
+        events: Awkward array containing multiple events
+        vertex_collection: Name of primary vertex collection
+        track_collection: Name of track collection
+
+    Returns:
+        Tuple of (x, y, z) arrays with shape [n_events]
+    """
+    x, y, z = (
+        ak.to_numpy(events[f"{vertex_collection}.position.{axis}"][:, 0])
+        for axis in "xyz"
+    )
+    not_found = (x == 0) & (y == 0) & (z == 0)
+    if not np.any(not_found):
+        return x, y, z
+
+    states = f"_{track_collection}_trackStates"
+    selected = events[not_found]
+    at_ip = selected[f"{states}.location"] == TRACK_STATE_AT_IP
+    event_index = ak.to_numpy(
+        ak.flatten(ak.broadcast_arrays(ak.local_index(at_ip, axis=0), at_ip)[0][at_ip])
+    )
+
+    def state(name: str) -> np.ndarray:
+        values = ak.flatten(selected[f"{states}.{name}"][at_ip])
+        return ak.to_numpy(values).astype(np.float64)
+
+    phi, tanL = state("phi"), state("tanLambda")
+    x0, y0, z0_prime = calc_track_origin_vectorized(
+        phi,
+        state("D0"),
+        state("Z0"),
+        state("referencePoint.x"),
+        state("referencePoint.y"),
+        state("referencePoint.z"),
+    )
+    s = calc_pca_arc_length_vectorized(
+        phi, tanL, x0, y0, z0_prime, 0.0, 0.0, 0.0, use_2d=True
+    )
+    track_z = s * tanL + z0_prime
+
+    # Median per event: sort by (event, z) and take the middle one or two tracks
+    good = np.abs(track_z) < VERTEX_FALLBACK_MAX_ABS_Z
+    track_z, event_index = track_z[good], event_index[good]
+    track_z = track_z[np.lexsort((track_z, event_index))]
+    n_tracks = np.bincount(event_index, minlength=len(selected))
+    first = np.cumsum(n_tracks) - n_tracks
+    has_tracks = n_tracks > 0
+    first, n_tracks = first[has_tracks], n_tracks[has_tracks]
+    median_z = np.zeros(len(selected))
+    median_z[has_tracks] = 0.5 * (
+        track_z[first + (n_tracks - 1) // 2] + track_z[first + n_tracks // 2]
+    )
+    z = z.copy()  # the input may be a view of the events
+    z[not_found] = median_z
+    return x, y, z
 
 
 # =============================================================================
@@ -445,9 +531,18 @@ def find_event_track_pcas(
     # =========================================================================
     # Extract primary vertex (scalar values)
     # =========================================================================
-    vertex_x = float(event[f"{vertex_collection}.position.x"][0])
-    vertex_y = float(event[f"{vertex_collection}.position.y"][0])
-    vertex_z = float(event[f"{vertex_collection}.position.z"][0])
+    prefixes = (f"{vertex_collection}.position.", f"_{track_collection}_trackStates.")
+    one_event = ak.Array(
+        {
+            f: ak.unflatten(event[f], [len(event[f])])
+            for f in event.fields
+            if f.startswith(prefixes)
+        }
+    )
+    vertex_x, vertex_y, vertex_z = (
+        float(v[0])
+        for v in get_event_vertices(one_event, vertex_collection, track_collection)
+    )
 
     # =========================================================================
     # Extract particle information
@@ -823,9 +918,9 @@ def find_all_track_pcas(
     track_index_collection = f"_{reco_particle_collection}_tracks"
 
     # Get primary vertices (one per event)
-    vertex_x_per_event = events[f"{vertex_collection}.position.x"][:, 0]
-    vertex_y_per_event = events[f"{vertex_collection}.position.y"][:, 0]
-    vertex_z_per_event = events[f"{vertex_collection}.position.z"][:, 0]
+    vertex_x_per_event, vertex_y_per_event, vertex_z_per_event = get_event_vertices(
+        events, vertex_collection, track_collection
+    )
 
     # Get particle data (jagged: [n_events, var_particles])
     tracks_begin = events[f"{reco_particle_collection}.tracks_begin"]
